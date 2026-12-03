@@ -3,6 +3,7 @@ const TAB=Number(new URL(location.href).searchParams.get('tab')),sleep=ms=>new P
 const ttlPage=15*60000,ttlOCR=30*86400000;
 let legacy=null,resumeQueued=false,db,worker,flight=false,hold=false,active=true,epoch=0,restart=false,ourMove=false,live=null,target=1,first=1,pos=1,donePages=new Set,asset=new Map,owner=new Map,seenGoods=new Map,pageHits=0,ocrHits=0,reads=0,domN=0,gaps=0,err=0,msg='',lastRender=0,paintTimer=0;
 let hotBrands=[];
+let sourceIds='';
 let pendingSort='',sortInfo='';
 let requestedEarly=null,endState='unknown', collectionPhase='idle';
 let ruleSource=BASE_RULES,rules=parseRules(BASE_RULES);
@@ -12,7 +13,7 @@ const extra=CABLE.map(([type,term,pat])=>[type,term,new RegExp(pat,'gi')]);
 for(const w of [30,40,45,66,100,120,192,240])extra.push(['规格配置',w+'W 功率标注',new RegExp('(?<![\\d.])'+w+'w(?![a-z])','gi')]);
 for(const a of [3,6,10])extra.push(['规格配置',a+'A 电流标注',new RegExp('(?<![\\d.])'+a+'a(?![a-z])','gi')]);
 const normalizeURL=u=>{try{const v=new URL(u);return v.hostname+v.pathname.replace(/(\.(?:png|jpe?g|webp))_\d+x\d+[^/]*$/i,'$1')+v.search}catch{return ''}};
-const pk=(l,p)=>JSON.stringify([TAB,l.fp,first,l.seed,p]);
+const pk=(l,p)=>JSON.stringify(['fields-v2',TAB,l.fp,first,l.seed,p]);
 function request(store,method,arg){return new Promise((ok,no)=>{const t=db.transaction(store,method==='put'||method==='delete'?'readwrite':'readonly');const r=t.objectStore(store)[method](arg);t.oncomplete=()=>ok(r.result);t.onabort=t.onerror=()=>no(t.error||r.error)})}
 async function openDB(){const r=indexedDB.open('qmSearchPanel12',1);r.onupgradeneeded=()=>{for(const s of ['pages','ocr']){const o=r.result.createObjectStore(s,{keyPath:'key'});o.createIndex('time','time')}};db=await new Promise((ok,no)=>{r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});for(const [s,ttl] of [['pages',ttlPage],['ocr',ttlOCR]]){const t=db.transaction(s,'readwrite'),c=t.objectStore(s).index('time').openCursor(IDBKeyRange.upperBound(Date.now()-ttl));c.onsuccess=()=>{if(c.result){c.result.delete();c.result.continue()}}}}
 async function openLegacy(){if(!indexedDB.databases)return;const all=await indexedDB.databases();if(!all.some(x=>x.name==='qingmoSearchImage'))return;const rq=indexedDB.open('qingmoSearchImage');legacy=await new Promise((ok,no)=>{rq.onsuccess=()=>ok(rq.result);rq.onerror=()=>no(rq.error)});if(!legacy.objectStoreNames.contains('rows')){legacy.close();legacy=null}}
@@ -48,7 +49,8 @@ function mergeHotBrands(s){
 function addPage(s){watchSort();if(donePages.has(s.page))return;mergeHotBrands(s);
  for(const o of s.records){
  const old=seenGoods.get(o.id);let gallery=[...new Map([...(old?.gallery||[]),...o.gallery].map(u=>[normalizeURL(u),u])).values()];const shop=o.shop||'';
- const sm=o.sales.replace(/[,，\s]/g,'').match(/^(\d+(?:\.\d+)?)(万|亿)?\+?人付款$/);const p={...o,src:o.mainImage,gallery,price:o.price!==''&&/^\d+(\.\d+)?$/.test(o.price)?+o.price:null,priceText:o.price,salesText:o.sales,salesMin:sm?Math.floor(+sm[1]*(sm[2]==='万'?1e4:sm[2]==='亿'?1e8:1)):null,province:o.region?.split(/\s+/)[0]||'未标注',brandField:o.brand,...resolveBrand(o.brand,o.title,shop,hotBrands),position:old?.position||o.position,page:old?.page||s.page,pages:[...new Set([...(old?.pages||[]),s.page])]};
+ const quantity=readSales(o.sales);
+ const p={...o,src:o.mainImage,gallery,price:o.price!==''&&/^\d+(\.\d+)?$/.test(o.price)?+o.price:null,priceText:o.price,salesText:o.sales,salesMin:quantity.unit===salesUnit(s.sortName)?quantity.minimum:null,salesUnit:quantity.unit,displayMinimum:quantity.minimum,province:o.region?.split(/\s+/)[0]||'未标注',brandField:o.brand,...resolveBrand(o.brand,o.title,shop,hotBrands),position:old?.position||o.position,page:old?.page||s.page,pages:[...new Set([...(old?.pages||[]),s.page])]};
  refreshGoods(p);seenGoods.set(p.id,p);for(const u of p.gallery){const k=normalizeURL(u);if(!owner.has(k))owner.set(k,{url:u,ids:new Set});owner.get(k).ids.add(p.id)}if(o.source==='dom')domN++;gaps+=o.unloaded||0
  }donePages.add(s.page);endState=s.next;pos=s.page;paint(true)}
 async function ensureOCR(){if(!worker){const u=f=>chrome.runtime.getURL('vendor/'+f);worker=await Tesseract.createWorker('chi_sim+eng',1,{workerPath:u('worker.min.js'),workerBlobURL:false,corePath:u('tesseract-core-lstm.wasm.js'),langPath:u(''),cacheMethod:'none',errorHandler:e=>console.warn(e)});await worker.setParameters({tessedit_pageseg_mode:'11'})}return worker}
@@ -64,7 +66,10 @@ async function images(e){
  for(const [k,r] of cached){if(!valid(e))return;asset.set(k,r);ocrHits++;for(const id of owner.get(k).ids)refreshGoods(seenGoods.get(id))}paint(true);
  for(const [k,x] of pending){if(!valid(e)||pos<Math.min(target,live.total||100)&&endState!=='end')return;if(asset.has(k))continue;msg='第 '+pos+' 页 · 正在识别新素材';paint();let r;try{r={...await recognize(x.url),time:Date.now(),key:k};await request('ocr','put',r);reads++}catch(ex){r={text:'',bad:String(ex.message||ex)}}if(!valid(e))return;if(r.bad)err++;asset.set(k,r);for(const id of x.ids)refreshGoods(seenGoods.get(id));paint()}
 }
-async function stable(e,expected,oldIds){let prev='',stable=0;for(let i=0;i<22&&valid(e);i++){let s=await call(snapshot).catch(()=>null);if(s?.outside)return s;if(s?.blocked)throw Error('请在原淘宝页完成验证或登录。');if(s?.records.length&&!s.mixed&&(!expected||s.page===expected)){let sig=s.records.map(x=>x.id).join();if(!oldIds||sig!==oldIds){if(prev===sig)stable++;else stable=0;prev=sig;if(stable>=1)return s}}await sleep(i<4?240:500)}if(valid(e))throw Error('没有读到稳定的新结果列表，请核对原页后继续。')}
+async function stable(e,expected,oldIds){let prev='',stable=0;for(let i=0;i<22&&valid(e);i++){let s=await call(snapshot).catch(()=>null);if(s?.outside)return s;if(s?.blocked)throw Error('请在原淘宝页完成验证或登录。');if(s?.records.length&&!s.mixed&&(!expected||s.page===expected)){let sig=s.records.map(x=>x.id).join();if(!oldIds||sig!==oldIds){const fields=JSON.stringify([s.fp,s.page,...s.records.map(r=>[r.id,r.title,r.price,r.sales,r.region,r.shop])]);
+ if(prev===fields)stable++;else stable=0;prev=fields;
+ const populated=s.records.filter(r=>r.title&&r.price&&r.shop&&r.sales).length;
+ if(stable>=1&&(populated>=s.records.length*.8||i>=7)){sourceIds=s.records.map(r=>'item_id_'+r.id).join('|');return s}}}await sleep(i<4?240:500)}if(valid(e))throw Error('没有读到稳定的新结果列表，请核对原页后继续。')}
 async function navigateTo(pg,e){let s=await stable(e);while(valid(e)&&s?.page<pg){if(s.fp!==live.fp||s.next!=='yes')throw Error('未确认下一页或筛选条件已变。');const was=s;ourMove=true;try{await call(nextPage);s=await stable(e,was.page+1,was.records.map(x=>x.id).join());if(s?.outside||s?.fp!==live.fp)throw Error('搜索条件已经改变，已停止翻页。')}finally{ourMove=false}}if(valid(e)&&s?.page!==pg)throw Error('页码与任务不一致，已停止翻页。');return s}
 async function begin(resetRun=true){if(pendingSort)return;if(flight){if(resetRun){restart=true;epoch++}return}flight=true;hold=false;const e=++epoch;try{
  const tab=await chrome.tabs.get(TAB);active=tab.active;if(!active){collectionPhase=live?'paused':'idle';return}const u=new URL(tab.url);if(u.origin!=='https://s.taobao.com'||u.pathname!=='/search'){clearData();msg='在淘宝搜索一个关键词，结果出现后会自动采集。';return}
@@ -120,13 +125,20 @@ async function watchSort(){if(sortPort||binding||!TAB)return;binding=true;try{
  await chrome.scripting.executeScript({target:{tabId:TAB},files:['sort-watch.js']});const port=chrome.tabs.connect(TAB,{name:'qm-search-view'});sortPort=port;
  port.onMessage.addListener(m=>{if(m.change==='brands'&&active&&!pendingSort&&live){
  const run=epoch;call(snapshot).then(s=>{if(run===epoch&&live&&s.fp===live.fp&&s.hotBrands?.some(b=>!hotBrands.includes(b))){mergeHotBrands(s);paint(true)}}).catch(()=>{})
- }else if(m.change==='mode'||m.change==='results')scheduleSync()});port.onDisconnect.addListener(()=>{void chrome.runtime.lastError;if(port===sortPort)sortPort=null})
+ }else if(m.change==='fields'&&live&&!ourMove&&!pendingSort){
+ const current=live;call(snapshot).then(s=>{
+  if(live!==current||ourMove||pendingSort||s.fp!==current.fp||s.page!==pos)return;
+  if(s.records.some(r=>{const p=seenGoods.get(r.id);return p&&[r.sales!==p.salesText,r.price!==p.priceText,r.shop!==p.shop,r.region!==p.region,r.title!==p.title].some(Boolean)}))scheduleSync()
+ }).catch(()=>{})
+ }else if(m.change==='mode'||m.change==='results'&&m.ids!==sourceIds)scheduleSync()});port.onDisconnect.addListener(()=>{void chrome.runtime.lastError;if(port===sortPort)sortPort=null})
  }catch{}finally{binding=null}}
-chrome.tabs.onUpdated.addListener((id,c)=>{if(id!==TAB)return;if(c.status==='complete')watchSort();if(c.url)scheduleSync()});
+chrome.tabs.onUpdated.addListener((id,c)=>{if(id!==TAB)return;if(c.status==='complete'){watchSort();if(live&&!ourMove&&!pendingSort){
+ const current=live;call(snapshot).then(s=>{if(live===current&&!ourMove&&(s.outside||s.fp!==current.fp||s.page===pos&&s.records?.some(r=>!seenGoods.has(r.id))))scheduleSync()}).catch(()=>{})
+ }}if(c.url)scheduleSync()});
 window.addEventListener('pagehide',()=>{sortPort?.disconnect();clearTimeout(navTimer)});
 function download(){const kind=$('csvKind').value;const files={
- goods:['商品明细',[['页码','位置','商品ID','标题','主图','价格','价格说明','销量原文','地域','店铺名','品牌','品牌识别依据','图片数','卖点'],...P.map(p=>[p.pages.join('/'),p.position,p.id,p.title,p.src,p.priceText,p.priceNote,p.salesText,p.region,p.shop,p.brand||'未确认',p.brandBasis,p.gallery.length,[...new Set(p.hits.map(h=>h.term))].join(' / ')])]],
- ranks:['卖点汇总',[['卖点','类型','频次','销量（付款人数下限）','销量占比','有销量数据商品数','命中商品数','命中图片数'],...grouped(P,'全部','').map(r=>[r.term,r.type,r.mentions,r.sales,r.share===null?'':pct(r.share,1),r.known,r.products,r.images])]],
+ goods:['商品明细',[['页码','位置','商品ID','标题','主图','价格','价格说明','销量原文','地域','店铺名','品牌','品牌识别依据','图片数','卖点','人数口径','人数下限'],...P.map(p=>[p.pages.join('/'),p.position,p.id,p.title,p.src,p.priceText,p.priceNote,p.salesText,p.region,p.shop,p.brand||'未确认',p.brandBasis,p.gallery.length,[...new Set(p.hits.map(h=>h.term))].join(' / '),p.salesUnit,p.displayMinimum])]],
+ ranks:['卖点汇总',[['卖点','类型','频次','销量（'+salesUnit()+'下限）','销量占比','有销量数据商品数','命中商品数','命中图片数'],...grouped(P,'全部','').map(r=>[r.term,r.type,r.mentions,r.sales,r.share===null?'':pct(r.share,1),r.known,r.products,r.images])]],
  groups:['分类汇总',[['类型','商品数','图片数','提及次数'],...allTypes.map(t=>{const rs=grouped(P,'全部',t);return [t,new Set(rs.flatMap(r=>[...r.productIds])).size,new Set(rs.flatMap(r=>[...r.urls])).size,rs.reduce((n,r)=>n+r.mentions,0)]})]],
  proof:['逐图明细',[['图片','商品ID','状态','卖点','OCR原文'],...[...owner].map(([k,v])=>{const r=asset.get(k);return [v.url,[...v.ids].join('/'),!r?'待识别':r.bad?'失败':r.text?'已识别':'无文字',[...new Set(quoteHits(v.url,r).map(h=>h.term))].join('/'),r?.text||'']})]]};const [name,table]=files[kind];const fmt=v=>{let s=String(v??'');if(/^\s*[=+@-]/.test(s))s="'"+s;return '"'+s.replaceAll('"','""')+'"'};const url=URL.createObjectURL(new Blob(['\ufeff'+table.map(r=>r.map(fmt).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download=(live.q+'-'+name).replace(/[<>:"/\\|?*]/g,'_')+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),5000)}
 $('export').onclick=download;

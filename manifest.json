@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "青墨同学-搜索页分析",
-  "version": "1.3.3",
+  "version": "1.3.4",
   "minimum_chrome_version": "116",
   "description": "在浏览器侧边栏采集淘宝搜索结果的主图、价格、销量、地域、标题及店铺名，支持本地图片卖点统计与商品明细导出。",
   "action": {

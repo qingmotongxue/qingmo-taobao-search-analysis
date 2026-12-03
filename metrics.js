@@ -1,4 +1,18 @@
 'use strict';
+
+function salesUnit(sortName = live?.sortName) {
+ return sortName === '销量' ? '收货人数' : '付款人数';
+}
+
+function readSales(text) {
+ const normalized = String(text || '').normalize('NFKC').replace(/[,，\s]/g, '');
+ const match = normalized.match(/^(\d+(?:\.\d+)?)(万|亿)?\+?人(付款|收货)$/u);
+ if (!match) return { unit: '', minimum: null };
+ const scale = match[2] === '亿' ? 1e8 : match[2] === '万' ? 1e4 : 1;
+ const minimum = Math.round(Number(match[1]) * scale);
+ return { unit: match[3] + '人数', minimum: Number.isSafeInteger(minimum) ? minimum : null };
+}
+
 function lowerSales(rows){let known=0,total=0;for(const p of rows)if(Number.isFinite(p.salesMin)){known++;total+=p.salesMin}return {value:known?total:null,known}}
 function enrichRank(x,list,total){const subset=[...x.productIds].map(id=>byId.get(id)||list.find(p=>p.id===id)).filter(Boolean),s=lowerSales(subset);return {...x,products:x.productIds.size,images:x.urls.size,sales:s.value,known:s.known,share:s.value!==null&&total>0?s.value/total:null}}
 function shownProducts(rows){const q=S.search.trim().toLowerCase();let list=rows.filter(p=>[p.title,p.shop,p.brand,p.region,p.id].some(x=>String(x||'').toLowerCase().includes(q)));if(S.productOrder==='price')list.sort((a,b)=>(a.price??Infinity)-(b.price??Infinity));if(S.productOrder==='sales')list.sort((a,b)=>(b.salesMin??-1)-(a.salesMin??-1));return list}
@@ -14,7 +28,7 @@ function metricBlocks(list){
  const sales=lowerSales(list),volume=S.metric==='sales',base=volume?sales.value:list.length;
  const sellers=[...list].filter(p=>p.salesMin!==null).sort((a,b)=>b.salesMin-a.salesMin);
  const top=n=>pct(sum(sellers.slice(0,n),p=>p.salesMin),sales.value);
- let out='<section class="area"><header class="head"><h2>销量集中度</h2><small>当前样本</small></header><div class="facts"><div><b>'+top(1)+'</b><small>头部一件销量占比</small></div><div><b>'+top(5)+'</b><small>前五件销量占比</small></div><div><b>'+sales.known+'/'+list.length+'</b><small>有付款数据</small></div></div></section>';
+ let out='<section class="area"><header class="head"><h2>销量集中度</h2><small>当前样本</small></header><div class="facts"><div><b>'+top(1)+'</b><small>头部一件销量占比</small></div><div><b>'+top(5)+'</b><small>前五件销量占比</small></div><div><b>'+sales.known+'/'+list.length+'</b><small>有' + salesUnit() + '数据</small></div></div></section>';
  for(const [key,[title,get]] of Object.entries(dims)){
   const buckets=new Map;for(const p of list)for(const label of get(p)){let b=buckets.get(label);if(!b)buckets.set(label,b={label,n:0,sum:0,known:0});b.n++;if(p.salesMin!==null){b.known++;b.sum+=p.salesMin}}
   const entries=[...buckets.values()].sort((a,b)=>volume?b.sum-a.sum||b.n-a.n:b.n-a.n),full=S.openDims?.has(key);
