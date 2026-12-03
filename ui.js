@@ -3,7 +3,7 @@ const $=s=>document.getElementById(s),esc=v=>String(v??'').replace(/[&<>"']/g,c=
 let P=[],byId=new Map,allTypes=[]; const runInfo={q:'',first:1,last:1};
 const BANDS=[['b0','5 元以下','<5',p=>p!==null&&p<5],['b1','5 至不足 10 元','5–10',p=>p>=5&&p<10],['b2','10 至不足 20 元','10–20',p=>p>=10&&p<20],['b3','20 至不足 50 元','20–50',p=>p>=20&&p<50],['b4','50 元及以上','≥50',p=>p>=50],['unknown','价格未显示','未显示',p=>p===null]];
 const pages={points:['卖点分析','scan'],products:['商品原图','image'],market:['市场分布','chart']},flabel={brand:'品牌',province:'地域',band:'价格带'},uniq=a=>[...new Set(a)],sum=(a,fn)=>a.reduce((s,x)=>s+fn(x),0),fmt=n=>Number(n).toLocaleString('zh-CN'),short=n=>n>=1e4?(n/1e4).toFixed(2).replace(/\.?0+$/,'')+'万':fmt(n);
-const S={tab:'points',panelFilter:false,scope:{band:'',brand:'',province:''},role:'全部',type:'',sort:'sales',more:false,metric:'sales',brandMore:false,search:'',productOrder:'source',history:[]};
+const S={tab:'points',panelFilter:false,scope:{band:'',brand:'',province:''},role:'全部',type:'',sort:'mentions',more:false,metric:'products',brandMore:false,search:'',productOrder:'frequency',history:[]};
 const types=['全部','主卖点','副卖点'],brand=p=>p.brand||'未确认',pct=(n,den)=>den?(100*n/den).toFixed(1).replace(/\.0$/,'')+'%':'—';
 const btn=(a,v,html,cls='',attr='')=>'<button type="button" data-a="'+esc(a)+'" data-v="'+esc(v)+'" class="'+cls+'" '+attr+'>'+html+'</button>';
 const link=(a,v,t)=>btn(a,v,esc(t)+icon('right'),'link');
@@ -22,7 +22,7 @@ function grouped(rows,role=S.role,type=S.type){
   if(!map.has(hit.term))map.set(hit.term,{term:hit.term,type:hit.type,productIds:new Set(),urls:new Set(),mentions:0,evidence:[],positions:new Set()});
   const item=map.get(hit.term);item.productIds.add(p.id);item.urls.add(hit.identity||hit.src);const k=JSON.stringify([hit.identity||hit.src,hit.line,hit.term]);if(!item.positions.has(k)){item.positions.add(k);item.mentions+=hit.n}item.evidence.push({p,hit});
  }
- const total=lowerSales(rows).value;return [...map.values()].map(x=>enrichRank(x,rows,total)).sort((a,b)=>(b[S.sort]??-1)-(a[S.sort]??-1)||b.products-a.products||b.mentions-a.mentions||a.term.localeCompare(b.term,'zh-CN'));
+ const total=lowerSales(rows).value;return [...map.values()].map(x=>enrichRank(x,rows,total)).sort((a,b)=>(b[S.sort]??-1)-(a[S.sort]??-1)||b.mentions-a.mentions||b.products-a.products||a.term.localeCompare(b.term,'zh-CN'));
 }
 function updateSample(){
  const first=P.find(p=>p.src);
@@ -37,7 +37,7 @@ function updateSample(){
 function empty(msg,action='reset'){return '<div class="empty"><b>没有符合条件的结果</b>'+esc(msg)+link(action,'','清除筛选')+'</div>'}
 function rankArea(list){
  const ranks=grouped(list),shown=S.more?ranks:ranks.slice(0,5);
- const tools=select('rankSort','卖点排序口径',[['sales','按销量'],['mentions','按频次'],['share','按销量占比']],S.sort);
+ const tools=select('rankSort','卖点排序口径',[['mentions','按频次'],['sales','按销量']],S.sort);
  const head=sectionHead('卖点排行','<div class="ranktools">'+tools+'</div>');
  const toolbar='<div class="filterline">'+seg('role',types.map(x=>[x,x]),S.role)+select('type','卖点类型',[['','全部类型'],...allTypes.map(t=>[t,t])],S.type)+'</div>';
  const normMax=Math.max(0.000001,...ranks.map(r=>r[S.sort]||0));
@@ -57,17 +57,30 @@ function clips(list){
  if(!samples.length)return '';
  return '<section class="area">'+sectionHead('对应原图',link('tab','products','全部原图'))+'<div class="clips">'+samples.map(({p,hit})=>btn('clip',p.id,'<div class="imwrap">'+pic(p,'lazy',hit.src)+'</div><strong title="'+esc(hit.quote)+'">'+esc(hit.quote)+'</strong><small>'+esc(hit.term)+'</small>','clip','data-hit="'+p.hits.indexOf(hit)+'"')).join('')+'</div></section>';
 }
+function categoryTotals(ranks) {
+ const totals = new Map();
+ for (const row of ranks) {
+  const category = totals.get(row.type) || {type:row.type, mentions:0, products:new Set(), images:new Set()};
+  category.mentions += row.mentions;
+  for (const id of row.productIds) category.products.add(id);
+  for (const image of row.urls) category.images.add(image);
+  totals.set(row.type, category);
+ }
+ return [...totals.values()].sort((a,b) => b.mentions-a.mentions || a.type.localeCompare(b.type,'zh-CN'));
+}
 function typesArea(rows){
- const rr=grouped(rows,S.role,'');
- const items=allTypes.map(t=>{
-  const n=uniq(rr.filter(r=>r.type===t).flatMap(r=>[...r.productIds])).length;
-  return btn('pickType',t,'<span class="typename">'+esc(t)+'</span><span class="typecount">'+n+' 件</span><i class="typebar" aria-hidden="true"><i style="width:'+100*n/Math.max(1,rows.length)+'%"></i></i>','typerow');
- }).join('');
- return '<section class="area">'+sectionHead('卖点类型','<span class="micro">商品覆盖</span>')+'<div class="types">'+items+'</div></section>';
+ const counts = categoryTotals(grouped(rows,S.role,''));
+ const maximum = Math.max(1, ...counts.map(row => row.mentions));
+ const items = counts.map(({type,mentions}) => btn('pickType',type,
+  '<span class="typename">'+esc(type)+'</span><span class="typecount">'+mentions+' 次</span><i class="typebar" aria-hidden="true"><i style="width:'+100*mentions/maximum+'%"></i></i>','typerow')).join('');
+ return '<section class="area">'+sectionHead('卖点类型','<span class="micro">卖点频次</span>')+'<div class="types">'+items+'</div></section>';
 }
 function scopeUI(){
- const brandList=uniq(P.map(brand)).sort((a,b)=>a.localeCompare(b,'zh-CN'));
- const sets={band:BANDS.map(b=>[b[0],b[1]]),brand:brandList.map(k=>[k,k]),province:uniq(P.map(p=>p.province)).map(k=>[k,k])};
+ const sets=onDemandFilterOptions();
+ function onDemandFilterOptions(){
+  if(!S.panelFilter||S.history.length)return {};
+  return Object.fromEntries(['band','brand','province'].map(field=>[field,distr(P,field).sort((a,b)=>compareDistribution(a,b,false)).map(r=>[r.id,r.label])]));
+ }
  const on=S.panelFilter&&!S.history.length;
  $('filterBtn').innerHTML=icon('filter')+'筛选';$('filterBtn').setAttribute('aria-expanded',String(on));
  $('filterbox').hidden=!on;if(on)$('filterbox').innerHTML=Object.keys(flabel).map(k=>'<label>'+flabel[k]+select('f-'+k,'筛选'+flabel[k],[['','全部'],...sets[k]],S.scope[k])+'</label>').join('');
@@ -80,13 +93,13 @@ let productLimit=30;function productList(rows){
  $('productCount').textContent=list.length+' 件';
  $('productList').innerHTML=list.length?list.slice(0,productLimit).map(p=>btn('product',p.id,'<span class="imwrap">'+pic(p)+'</span><span><strong>'+esc(p.title)+'</strong><span class="meta"><span class="price">¥'+esc(p.price??'—')+'</span>'+(p.priceNote?'<span class="priceNote">'+esc(p.priceNote)+'</span>':'')+esc(p.salesText)+'</span><span class="meta">'+esc(p.region)+' · '+esc(p.shop)+'</span></span>'+icon('right'),'productrow')).join('')+(list.length>productLimit?btn('moreProducts','','再显示 30 件','allrows'):''):empty('试试别的关键词或商品范围。');
 }
-function productsPage(){return '<section class="area">'+sectionHead('商品与主图','<div class="sheettools"><span class="micro" id="productCount"></span>'+btn('xlsx','','导出 Excel','mini','title="导出当前筛选的全部商品（含主图链接）"')+'</div>')+'<div class="searchbar"><label class="field">'+icon('search')+'<input id="query" type="search" aria-label="搜索商品、店铺或品牌" value="'+esc(S.search)+'" placeholder="搜商品、店铺或品牌"></label>'+select('productOrder','商品排序',[['source','原采集顺序'],['sales',salesUnit()+'下限降序'],['price','价格升序']],S.productOrder)+'</div><div id="productList" class="plist"></div></section>'}
+function productsPage(){return '<section class="area">'+sectionHead('商品与主图','<div class="sheettools"><span class="micro" id="productCount"></span>'+btn('xlsx','','导出 Excel','mini','title="导出当前筛选的全部商品（含主图链接）"')+'</div>')+'<div class="searchbar"><label class="field">'+icon('search')+'<input id="query" type="search" aria-label="搜索商品、店铺或品牌" value="'+esc(S.search)+'" placeholder="搜商品、店铺或品牌"></label>'+select('productOrder','商品排序',[['frequency','按卖点频次'],['source','原采集顺序'],['sales',salesUnit()+'下限降序'],['price','价格升序']],S.productOrder)+'</div><div id="productList" class="plist"></div></section>'}
 const qValue=r=>S.metric==='products'?r.n:r.s;
 function distr(list,field){
  const groups=field==='band'?BANDS.map(b=>[b[0],b[1]]):uniq(list.map(p=>field==='brand'?brand(p):p.province)).map(n=>[n,n]);
  const values=groups.map(([id,label])=>{const rows=list.filter(p=>field==='band'?BANDS.find(b=>b[0]===id)[3](p.price):(field==='brand'?brand(p):p.province)===id);
  return {id,label,n:rows.length,known:lowerSales(rows).known,s:sum(rows,p=>p.salesMin||0)}});
- return field==='band'?values:values.sort((a,b)=>qValue(b)-qValue(a)||a.label.localeCompare(b.label,'zh-CN'));
+ return values.sort((a,b)=>compareDistribution(a,b,S.metric==='sales'));
 }
 function staticRow(html,cls){return '<div class="staticRow '+cls+'">'+html+'</div>'}
 function market(list){
@@ -109,11 +122,11 @@ function market(list){
 const back=label=>'<div class="back">'+btn('back','',icon('back')+'返回','')+'<span>'+esc(label)+'</span></div>';
 function pointDetail(list,term){
  const r=grouped(list).find(r=>r.term===term);if(!r)return back('卖点原文')+empty('这个卖点当前没有证据。');
- return back('卖点原文')+'<section class="area">'+sectionHead(r.term,tag(r.type,'type'))+'<div class="facts">'+[['涉及商品',r.products],['命中图片',r.images],['图上提及',r.mentions]].map(([k,v])=>'<div><b>'+v+'</b><small>'+k+'</small></div>').join('')+'</div><p class="micro">点击 OCR 原句即可核对图中文字位置。主次来自同一张图内文字框高度的比较。</p></section><section class="area">'+sectionHead('逐图证据')+r.evidence.map(({p,hit})=>btn('clip',p.id,'<span class="imwrap">'+pic(p,'lazy',hit.src)+'</span><span><strong>'+esc(hit.quote)+'</strong><span class="pills">'+rtag(hit.role)+'<span class="micro">'+hit.n+' 次</span></span><span class="meta">'+esc(p.shop)+' · ¥'+(p.price??'—')+'</span></span>'+icon('right'),'evidrow','data-hit="'+p.hits.indexOf(hit)+'"')).join('')+'</section>';
+ return back('卖点原文')+'<section class="area">'+sectionHead(r.term,tag(r.type,'type'))+'<div class="facts">'+[['涉及商品',r.products],['命中图片',r.images],['图上提及',r.mentions]].map(([k,v])=>'<div><b>'+v+'</b><small>'+k+'</small></div>').join('')+'</div><p class="micro">点击 OCR 原句即可核对图中文字位置。主次来自同一张图内文字框高度的比较。</p></section><section class="area">'+sectionHead('逐图证据')+[...r.evidence].sort((a,b)=>b.hit.n-a.hit.n).map(({p,hit})=>btn('clip',p.id,'<span class="imwrap">'+pic(p,'lazy',hit.src)+'</span><span><strong>'+esc(hit.quote)+'</strong><span class="pills">'+rtag(hit.role)+'<span class="micro">'+hit.n+' 次</span></span><span class="meta">'+esc(p.shop)+' · ¥'+(p.price??'—')+'</span></span>'+icon('right'),'evidrow','data-hit="'+p.hits.indexOf(hit)+'"')).join('')+'</section>';
 }
 function productDetail(screen){
  const p=byId.get(screen.id);if(!p)return back('商品');const h=p.hits[screen.hit],src=h?.src||screen.src||p.src,rect=h?.box,marker=rect?'<span class="boxmark" style="left:'+100*rect[0]+'%;top:'+100*rect[1]+'%;width:'+100*rect[2]+'%;height:'+100*rect[3]+'%"></span>':'';
- return back('商品原图 · 第 '+esc(p.position)+' 位')+'<section class="area"><h2 class="detailname">'+esc(p.title)+'</h2><div class="detailsprice"><b>¥'+(p.price??'—')+'</b>'+(p.priceNote?'<span class="priceNote">'+esc(p.priceNote)+'</span>':'')+'<span>'+esc(p.salesText)+'</span>· '+esc(p.region)+'</div><p class="micro">店铺 · '+esc(p.shop)+'</p><figure class="pictureDetail" id="pictureDetail">'+pic(p,'eager',src)+marker+'</figure><div class="gallery">'+p.gallery.map((u,i)=>btn('clip',p.id,'图 '+(i+1),'mini','data-hit="-1" data-src="'+esc(u)+'"')).join('')+'</div><div class="origlink"><span>搜索页主图 · '+(rect?'已定位 OCR 原句':'原始画面')+'</span><a href="'+esc(src)+'" target="_blank" rel="noopener noreferrer">打开来源图片</a></div><div class="micro">品牌 · '+esc(brand(p))+'。'+esc(p.brandBasis||'当前资料没有足够的品牌归属依据。')+'</div></section><section class="area">'+sectionHead('图上卖点','<span class="micro">OCR 命中原句</span>')+(p.hits.length?p.hits.map((h,i)=>btn('mark',i,'<span class="pills">'+rtag(h.role)+tag(h.type,'type')+'<span class="micro">'+esc(h.term)+' · '+h.n+' 次</span></span><strong>'+esc(h.quote)+'</strong>','markbtn'+(screen.hit===i?' sel':''),'aria-pressed="'+(screen.hit===i)+'"')).join(''):'<p class="micro">当前词库未命中卖点。</p>')+'<details class="raw"><summary>查看完整 OCR 文本</summary><div class="rawtext">'+esc(assetText(src)||'暂无识别文字')+'</div></details></section>';
+ return back('商品原图 · 第 '+esc(p.position)+' 位')+'<section class="area"><h2 class="detailname">'+esc(p.title)+'</h2><div class="detailsprice"><b>¥'+(p.price??'—')+'</b>'+(p.priceNote?'<span class="priceNote">'+esc(p.priceNote)+'</span>':'')+'<span>'+esc(p.salesText)+'</span>· '+esc(p.region)+'</div><p class="micro">店铺 · '+esc(p.shop)+'</p><figure class="pictureDetail" id="pictureDetail">'+pic(p,'eager',src)+marker+'</figure><div class="gallery">'+p.gallery.map((u,i)=>btn('clip',p.id,'图 '+(i+1),'mini','data-hit="-1" data-src="'+esc(u)+'"')).join('')+'</div><div class="origlink"><span>搜索页主图 · '+(rect?'已定位 OCR 原句':'原始画面')+'</span><a href="'+esc(src)+'" target="_blank" rel="noopener noreferrer">打开来源图片</a></div><div class="micro">品牌 · '+esc(brand(p))+'。'+esc(p.brandBasis||'当前资料没有足够的品牌归属依据。')+'</div></section><section class="area">'+sectionHead('图上卖点','<span class="micro">OCR 命中原句</span>')+(p.hits.length?p.hits.map((h,i)=>({h,i})).sort((a,b)=>b.h.n-a.h.n).map(({h,i})=>btn('mark',i,'<span class="pills">'+rtag(h.role)+tag(h.type,'type')+'<span class="micro">'+esc(h.term)+' · '+h.n+' 次</span></span><strong>'+esc(h.quote)+'</strong>','markbtn'+(screen.hit===i?' sel':''),'aria-pressed="'+(screen.hit===i)+'"')).join(''):'<p class="micro">当前词库未命中卖点。</p>')+'<details class="raw"><summary>查看完整 OCR 文本</summary><div class="rawtext">'+esc(assetText(src)||'暂无识别文字')+'</div></details></section>';
 }
 function info(){return back('数据说明')+'<section class="area">'+sectionHead('数据与分类口径')+'<dl class="method"><dt>商品来源</dt><dd>整页读取淘宝已加载的搜索结果缓存。缓存字段不足时在同一次读取中补充卡片字段。页面没有加载的轮播素材不会逐件触发，缺口列在进度区。</dd><dt>卖点与原图</dt><dd>只用图片文字匹配词库。新图在本机 OCR，识别完成后自动归类。主次按同图命中行的文字框高度推定，最高框高 92% 以上为主卖点，单行明确文案可辅助判为主卖点，主次缺乏依据的不进入排行。</dd><dt>市场分布</dt><dd>商品按 ID 去重，提及按素材与文字行去重。综合排序按付款人数下限加权，销量排序按收货人数下限加权，未显示的销量不计权重，不能据此推算精确销量。</dd></dl><details class="raw"><summary>编辑通用词库</summary><p>每行使用 分类|卖点|同义词1,同义词2。保存后自动重算。</p><textarea id="ruleInput"></textarea><button id="saveRules" class="mini">保存词库</button><small id="ruleStatus"></small></details></section>'}
 function reset(){S.extraScope=null;Object.assign(S.scope,{band:'',brand:'',province:''});Object.assign(S,{role:'全部',type:'',search:'',more:false,history:[]})}
