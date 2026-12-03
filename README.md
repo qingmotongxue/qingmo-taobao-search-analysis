@@ -2,6 +2,33 @@
 
 在淘宝搜索结果页点击搜索框旁的蓝色「卖点分析」，即可在 Chrome 或 Edge 侧栏查看商品主图上反复出现的卖点。扩展在本机使用 Tesseract OCR 读取图片文字，再按词库归类。适合比较同一关键词下的卖点、价格带、品牌和地域分布。
 
+## 界面预览
+
+以「数据线」为例，在淘宝搜索框右侧点击「卖点分析」，即可对照商品主图查看侧栏排行。图中选择了销量排序，销量按商品卡片显示的收货人数下限统计。
+
+![淘宝搜索页的「卖点分析」入口与侧栏排行](docs/screenshots/overview.png)
+
+<details>
+<summary>展开查看卖点原图与市场分布（4 张）</summary>
+
+**卖点排行、对应商品原图与卖点类型**
+
+![卖点排行、对应商品原图与卖点类型](docs/screenshots/selling-points.png)
+
+**价格带、地域分布与品牌占比**
+
+![价格带、地域分布与品牌占比](docs/screenshots/price-region-brands.png)
+
+**销量集中度、广告、平台、视频素材与销量梯队**
+
+![销量集中度、广告、平台、视频素材与销量梯队](docs/screenshots/channels-sales.png)
+
+**店铺分布、价格说明与图上卖点类型**
+
+![店铺分布、价格说明与图上卖点类型](docs/screenshots/shops-offers.png)
+
+</details>
+
 ## 安装与使用
 
 1. 下载本仓库的 ZIP 并解压，或用 Git 克隆仓库。
