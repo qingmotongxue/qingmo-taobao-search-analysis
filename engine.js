@@ -9,7 +9,7 @@ let requestedEarly=null,endState='unknown', collectionPhase='idle';
 let ruleSource=BASE_RULES,rules=parseRules(BASE_RULES);
 CABLE.push(['产品功能','防摔保护','防摔|抗摔|抗跌落'],['产品功能','镜头保护','镜头保护|镜头全包|镜头防护'],['产品功能','全包保护','全包|全包边'],['产品功能','磁吸','磁吸|磁力吸附'],['用户好处','防指纹','防指纹|不沾指纹'],['外观设计','透明外观','透明|高透'],['材质工艺','芳纶纤维','芳纶|凯夫拉']);
 const typeMap={'材质成分':'材质工艺','功能表现':'产品功能','穿用体验':'用户好处','使用便利':'用户好处','款式设计':'外观设计','服务利益':'服务'};
-const extra=CABLE.map(([type,term,pat])=>[type,term,new RegExp(pat,'gi')]);
+const extra=[...CABLE,...COMMON_CLAIMS].map(([type,term,pat])=>[type,term,new RegExp(pat,'gi')]);
 for(const w of [30,40,45,66,100,120,192,240])extra.push(['规格配置',w+'W 功率标注',new RegExp('(?<![\\d.])'+w+'w(?![a-z])','gi')]);
 for(const a of [3,6,10])extra.push(['规格配置',a+'A 电流标注',new RegExp('(?<![\\d.])'+a+'a(?![a-z])','gi')]);
 const normalizeURL=u=>{try{const v=new URL(u);return v.hostname+v.pathname.replace(/(\.(?:png|jpe?g|webp))_\d+x\d+[^/]*$/i,'$1')+v.search}catch{return ''}};
@@ -23,11 +23,12 @@ async function call(func,args=[]){let [r]=await chrome.scripting.executeScript({
 function valid(e){return epoch===e&&active&&!hold}
 function assetText(src){const a=asset.get(normalizeURL(src));return a?.bad?'本次识别失败 · '+a.bad:a?.text||''}
 function quoteHits(src,r){
- if(!r||r.bad)return [];const h=[];const lines=r.lines?.length?r.lines:r.text.split('\n').map(text=>({text}));for(const [line,l] of lines.entries()){
+ if(!r||r.bad)return [];const h=[];const lines=r.lines?.length?r.lines:r.text.split('\n').map(text=>({text}));const layout=imageLayout(lines);for(const [line,l] of lines.entries()){
  const text=l.text||'',s=norm(text);if(!s)continue;let dict=new Map;for(const v of classify(text,rules)){dict.set(v.label,{type:v.label==='赠品'?'赠品':v.label==='买一送一'?'促销':typeMap[v.category]||v.category,term:v.label,n:v.n})}
  for(const [type,term,re] of extra){if(/(?:电流|功率)标注$/.test(term)&&!(/充电器|充电线|数据线|电源|适配器/.test(live?.q||'')||/充电|快充|额定|电流|功率/.test(s)))continue;re.lastIndex=0;let n=0;for(const m of s.matchAll(re))if(!/(不支持|不可|不能|不建议|非|不具备|并不|不|没有|并非|仿|假)$/.test(s.slice(Math.max(0,m.index-8),m.index)))n++;if(n)dict.set(term,{type,term,n})}
+ if(!dict.size){const claim=layoutClaim(l,line,layout);if(claim)dict.set(claim.term,claim)}
  for(const v of dict.values())h.push({...v,line,src,identity:r.hash||normalizeURL(src),quote:text,box:l.box||null})}
- const peak=Math.max(0,...h.map(x=>x.box?.[3]||0));for(const x of h){const n=x.box?.[3]||0;x.role=n>=.02?(n>=peak*.92?'主卖点':'副卖点'):!n&&lines.filter(l=>norm(l.text||'')).length===1&&norm(x.quote).length<=36?'主卖点':'主次未定'}return h}
+ assignImageRoles(h,lines,layout);return h}
 function refreshGoods(p){p.hits=p.gallery.flatMap(u=>quoteHits(u,asset.get(normalizeURL(u))))}
 function setupRules(){const a=$('ruleInput');if(!a)return;a.value=ruleSource;$('saveRules').onclick=async()=>{try{const r=parseRules(a.value);await chrome.storage.local.set({rules:a.value});rules=r;ruleSource=a.value;P.forEach(refreshGoods);paint(true);$('ruleStatus').textContent='已重新归类'}catch(e){$('ruleStatus').textContent=e.message}}}
 function paint(now=false){clearTimeout(paintTimer);if(!now&&performance.now()-lastRender<650){paintTimer=setTimeout(()=>paint(true),650);return}lastRender=performance.now();paintSiteSort();
@@ -54,17 +55,38 @@ function addPage(s){watchSort();if(donePages.has(s.page))return;mergeHotBrands(s
  refreshGoods(p);seenGoods.set(p.id,p);for(const u of p.gallery){const k=normalizeURL(u);if(!owner.has(k))owner.set(k,{url:u,ids:new Set});owner.get(k).ids.add(p.id)}if(o.source==='dom')domN++;gaps+=o.unloaded||0
  }donePages.add(s.page);endState=s.next;pos=s.page;paint(true)}
 async function ensureOCR(){if(!worker){const u=f=>chrome.runtime.getURL('vendor/'+f);worker=await Tesseract.createWorker('chi_sim+eng',1,{workerPath:u('worker.min.js'),workerBlobURL:false,corePath:u('tesseract-core-lstm.wasm.js'),langPath:u(''),cacheMethod:'none',errorHandler:e=>console.warn(e)});await worker.setParameters({tessedit_pageseg_mode:'11'})}return worker}
-async function recognize(url){const res=await fetch(url,{cache:'force-cache',credentials:'omit',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(18000)});if(!res.ok)throw Error('HTTP '+res.status);const b=await res.blob();if(b.size>16e6)throw Error('图片过大');const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await b.arrayBuffer())),b=>b.toString(16).padStart(2,'0')).join('');
- const known=[...asset.values()].find(r=>r.hash===hash);if(known)return {...known,hash};
+async function readCanvas(worker,canvas,image,mode,hash){
+ const out=(await worker.recognize(canvas,{tessedit_pageseg_mode:mode},{text:true,blocks:true})).data;
+ const lines=(out.blocks||[]).flatMap(block=>block.paragraphs.flatMap(p=>p.lines.map(l=>readImageLine(l,canvas,image))));
+ return {hash,text:out.text.trim(),lines};
+}
+function needsSecondRead(url,record){
+ return !record.layoutChecked && !record.bad && !quoteHits(url,record).length;
+}
+function chooseSecondRead(url,first,retry){
+ const hits=quoteHits(url,retry);
+ const reliable=hits.length && hits.every(hit=>retry.lines[hit.line]?.confidence>=60);
+ return {...(reliable ? retry : first),layoutChecked:true};
+}
+async function recognize(url,prior){const res=await fetch(url,{cache:'force-cache',credentials:'omit',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(18000)});if(!res.ok)throw Error('HTTP '+res.status);const b=await res.blob();if(b.size>16e6)throw Error('图片过大');const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await b.arrayBuffer())),b=>b.toString(16).padStart(2,'0')).join('');
+ const known=[...asset.values()].find(r=>r.hash===hash&&!needsSecondRead(url,r));if(known)return {...known,hash};
  const im=await createImageBitmap(b);let c=document.createElement('canvas');try{const scale=Math.min(2,1200/im.width,2200/im.height);c.width=Math.max(1,Math.round(im.width*scale));c.height=Math.max(1,Math.round(im.height*scale));const g=c.getContext('2d');g.fillStyle='white';g.fillRect(0,0,c.width,c.height);g.drawImage(im,0,0,c.width,c.height);
- const w=await ensureOCR(),out=(await w.recognize(c,{}, {text:true,blocks:true})).data;const lines=(out.blocks||[]).flatMap(b=>b.paragraphs.flatMap(p=>p.lines.map(l=>({text:l.text.trim(),box:[l.bbox.x0/c.width,l.bbox.y0/c.height,(l.bbox.x1-l.bbox.x0)/c.width,(l.bbox.y1-l.bbox.y0)/c.height]}))));return {hash,text:out.text.trim(),lines}
+ const w=await ensureOCR();
+ const first=prior?.hash===hash ? prior : await readCanvas(w,c,im,'11',hash);
+ if(!needsSecondRead(url,first))return first;
+ try{
+  const retry=await readCanvas(w,c,im,'6',hash);
+  // Keep a single transcript so a second reading cannot duplicate mentions.
+  return chooseSecondRead(url,first,retry);
+ }catch(error){console.warn('补读未完成',error);return first}
+
  }finally{im.close();c.width=c.height=1}}
 async function images(e){
  collectionPhase='recognizing';msg='第 '+pos+' 页 · 正在读取图片识别缓存';paint(true);
  const pending=[...owner.entries()].filter(([k])=>!asset.has(k));const savedKeys=pending.map(x=>x[0]);const cached=await new Promise((ok,no)=>{const tx=db.transaction('ocr'),store=tx.objectStore('ocr'),out=new Map;for(const k of savedKeys){const r=store.get(k);r.onsuccess=()=>{if(r.result&&Date.now()-r.result.time<ttlOCR)out.set(k,r.result)}}tx.oncomplete=()=>ok(out);tx.onerror=()=>no(tx.error)});
  await readLegacy(savedKeys,cached);
- for(const [k,r] of cached){if(!valid(e))return;asset.set(k,r);ocrHits++;for(const id of owner.get(k).ids)refreshGoods(seenGoods.get(id))}paint(true);
- for(const [k,x] of pending){if(!valid(e)||pos<Math.min(target,live.total||100)&&endState!=='end')return;if(asset.has(k))continue;msg='第 '+pos+' 页 · 正在识别新素材';paint();let r;try{r={...await recognize(x.url),time:Date.now(),key:k};reads++;await request('ocr','put',r).catch(error=>console.warn('OCR 缓存写入失败',error))}catch(ex){r={text:'',bad:String(ex.message||ex)}}if(!valid(e))return;if(r.bad)err++;asset.set(k,r);for(const id of x.ids)refreshGoods(seenGoods.get(id));paint()}
+ for(const [k,r] of cached){if(!valid(e))return;if(needsSecondRead(owner.get(k).url,r))continue;asset.set(k,r);ocrHits++;for(const id of owner.get(k).ids)refreshGoods(seenGoods.get(id))}paint(true);
+ for(const [k,x] of pending){if(!valid(e)||pos<Math.min(target,live.total||100)&&endState!=='end')return;if(asset.has(k))continue;msg='第 '+pos+' 页 · 正在识别新素材';paint();let r;try{r={...await recognize(x.url,cached.get(k)),time:Date.now(),key:k};reads++;await request('ocr','put',r).catch(error=>console.warn('OCR 缓存写入失败',error))}catch(ex){r=cached.get(k)||{text:'',bad:String(ex.message||ex)}}if(!valid(e))return;if(r.bad)err++;asset.set(k,r);for(const id of x.ids)refreshGoods(seenGoods.get(id));paint()}
 }
 async function stable(e,expected,oldIds){let prev='',stable=0;for(let i=0;i<22&&valid(e);i++){let s=await call(snapshot).catch(()=>null);if(s?.outside)return s;if(s?.blocked)throw Error('请在原淘宝页完成验证或登录。');if(s?.records.length&&!s.mixed&&(!expected||s.page===expected)){let sig=s.records.map(x=>x.id).join();if(!oldIds||sig!==oldIds){const fields=JSON.stringify([s.fp,s.page,...s.records.map(r=>[r.id,r.title,r.price,r.sales,r.region,r.shop])]);
  if(prev===fields)stable++;else stable=0;prev=fields;
