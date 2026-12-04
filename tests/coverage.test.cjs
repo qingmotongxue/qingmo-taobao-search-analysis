@@ -13,7 +13,7 @@ function panelContext() {
     chrome:{tabs:{onActivated:event, onUpdated:event}},
     indexedDB:{open:() => ({})}, window:{addEventListener() {}},
   });
-  for (const file of ['icons','rules','cable','metrics','coverage','ui','layout-rules','engine']) {
+  for (const file of ['icons','rules','cable','metrics','coverage','ui','region-ocr','layout-rules','engine']) {
     vm.runInContext(fs.readFileSync(path.join(__dirname,'..',file+'.js'),'utf8'), context);
   }
   return context;
@@ -76,6 +76,36 @@ test('补读成功只采用一份原文，低置信度补读回退到第一次�
     assert.equal(result.text,expected);
     assert.equal(result.layoutChecked,true);
     ctx.result=result;
+    assert.equal(vm.runInContext("needsSecondRead('test',result)",ctx),confidence<60);
+    result.scanVersion=2;
     assert.equal(vm.runInContext("needsSecondRead('test',result)",ctx),false);
   }
+});
+
+test('全图补读逐行保留可靠命中，小字横幅定位回到原图', () => {
+  const ctx=panelContext();
+  ctx.retry={text:'防水\n纯棉',lines:[
+    {text:'防水',confidence:92},{text:'纯棉',confidence:25},
+  ]};
+  const terms=vm.runInContext("quoteHits('image',chooseSecondRead('image',{text:''},retry)).map(h=>h.term)",ctx);
+  assert.deepEqual(Array.from(terms),['防水']);
+  const box=vm.runInContext("restoreBandLine({box:[.1,.25,.5,.5]},600,400,1000).box",ctx);
+  assert.deepEqual(Array.from(box),[.1,.7,.5,.2]);
+  assert.equal(vm.runInContext("needsSecondRead('image',{text:'',layoutChecked:true})",ctx),true);
+  assert.equal(vm.runInContext("needsSecondRead('image',{text:'',scanVersion:2})",ctx),false);
+});
+test('量化规格来自带单位的原句，排除否定列表与无关类目', () => {
+  const ctx=panelContext();
+  const terms=(text,query) => Array.from(ctx.measuredClaims(text,query),x=>x.term);
+  assert.deepEqual(terms('100w/88w/44w','数据线'),['100W 功率标注','88W 功率标注','44W 功率标注']);
+  assert.deepEqual(terms('不支持66w/88w','数据线'),[]);
+  assert.deepEqual(terms('30w','服饰'),[]);
+  assert.deepEqual(terms('承重25公斤','置物架'),['承重 25 kg']);
+});
+
+test('款式换新文案不能归入售后换新', () => {
+  const ctx=panelContext();
+  const terms=text=>Array.from(ctx.quoteHits('image',{text}),h=>h.term);
+  assert.ok(!terms('夜夜换新').includes('换新／包换'));
+  assert.ok(terms('售后换新').includes('换新／包换'));
 });

@@ -3,9 +3,14 @@
 // Literal claims can be counted even in a text-only cache.
 const COMMON_CLAIMS = [
   ['用户好处','小胸友好','小胸友好|小胸也能穿'],
+  ['外观设计','珠链装饰','珍珠链|珠链装饰|珠链吊带|珠串吊带'],
+  ['外观设计','撞色设计','撞色(?:设计|拼接|包边)'],
+  ['产品功能','防勾丝','防勾丝|抗勾丝'],
+  ['用户好处','贴身不跑位','贴身不移位|不易跑位|贴合不空杯'],
+  ['用户好处','快穿快脱','一拉即脱|一扣即开|穿脱方便'],
   ['外观设计','开襟设计','开襟|前开扣'],
   ['用户好处','易撕设计','易撕|一撕即开'],
-  ['服务','隐私发货','保护您的隐私|面单隐藏商品信息|无敏感信息'],
+  ['服务','隐私发货','保护您的隐私|面单隐藏商品信息|无敏感信息|全程保密发货|面单无商品信息|隐私面单'],
   ['服务','品质保障声明','品质保障|质量有保障'],
   ['用户好处','设备适配','(?:适用(?:于)?|适配|兼容)(?:vivo|oppo|iphone|ipad|安卓|苹果|华为|小米|荣耀)(?![a-z])'],
   ['服务','售后保障','售后保障|售后无忧'],
@@ -84,4 +89,28 @@ function assignImageRoles(hits, lines, layout) {
     else if (!line.box && layout.order.size === 1 && norm(hit.quote).length <= 36) hit.role = '主卖点';
     else hit.role = '主次未定';
   }
+}
+
+// Preserve the number displayed on the image, including units outside a preset list.
+function measuredClaims(text, query) {
+  const counts = new Map();
+  function add(term) { counts.set(term,(counts.get(term)||0)+1); }
+  const units={w:'W 功率标注',a:'A 电流标注',v:'V 电压标注'};
+  if (/电源|充电|数据线|适配器|充电宝/.test(query) || /充电|快充|额定|电流|电压|功率/.test(text)) {
+    for (const match of text.matchAll(/(?<![a-z\d.])(\d{1,4}(?:\.\d{1,2})?)([wav])(?![a-z])/gi)) {
+      if (+match[1]>0 && !negatedSpec(text,match.index)) add(match[1]+units[match[2].toLowerCase()]);
+    }
+  }
+  for (const match of text.matchAll(/(?:续航(?:约|长达)?(\d+(?:\.\d+)?)(小时|天)|承重(?:约|可达)?(\d+(?:\.\d+)?)(kg|公斤|千克)|(?<![a-z0-9])(ip[x0-6][0-9])(?:级|防尘|防水))/gi)) {
+    if (negatedSpec(text,match.index)) continue;
+    if (match[1]) add('续航 '+match[1]+match[2]);
+    else if (match[3]) add('承重 '+match[3]+' kg');
+    else add(match[5].toUpperCase()+' 防护标注');
+  }
+  return [...counts].map(([term,n])=>({term,n,type:'规格配置'}));
+}
+function negatedSpec(text,index) {
+  const prefix=text.slice(0,index);
+  // A negated list such as “不支持66W/88W” also excludes subsequent values.
+  return /(?:不支持|不可|不能|不具备|并非|没有|非|仿|假)(?:[0-9.]+[wav][、/])*$/.test(prefix);
 }

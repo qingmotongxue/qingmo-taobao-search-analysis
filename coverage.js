@@ -39,7 +39,7 @@ function coverageSummary(list) {
   const matched = counts.get('命中卖点') || 0;
   const rest = [...counts].filter(([label]) => label !== '命中卖点')
     .map(([label, n]) => label + ' ' + n + ' 张').join('，');
-  return '<div class="coverage"><b>本排行命中 ' + matched + ' / ' + images.size + ' 张图</b>' +
+  return '<div class="coverage"><b>本排行命中 ' + matched + ' / ' + images.size + ' 张图（' + (100*matched/images.size).toFixed(1)+'%）</b>' +
     (rest ? '<div>' + rest + '</div>' : '') +
     '<div>频次按图中文字出现次数统计，同一张图可命中多个卖点。</div>' +
     link('coverage', '', '查看逐图结果') + '</div>';

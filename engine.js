@@ -10,8 +10,6 @@ let ruleSource=BASE_RULES,rules=parseRules(BASE_RULES);
 CABLE.push(['产品功能','防摔保护','防摔|抗摔|抗跌落'],['产品功能','镜头保护','镜头保护|镜头全包|镜头防护'],['产品功能','全包保护','全包|全包边'],['产品功能','磁吸','磁吸|磁力吸附'],['用户好处','防指纹','防指纹|不沾指纹'],['外观设计','透明外观','透明|高透'],['材质工艺','芳纶纤维','芳纶|凯夫拉']);
 const typeMap={'材质成分':'材质工艺','功能表现':'产品功能','穿用体验':'用户好处','使用便利':'用户好处','款式设计':'外观设计','服务利益':'服务'};
 const extra=[...CABLE,...COMMON_CLAIMS].map(([type,term,pat])=>[type,term,new RegExp(pat,'gi')]);
-for(const w of [30,40,45,66,100,120,192,240])extra.push(['规格配置',w+'W 功率标注',new RegExp('(?<![\\d.])'+w+'w(?![a-z])','gi')]);
-for(const a of [3,6,10])extra.push(['规格配置',a+'A 电流标注',new RegExp('(?<![\\d.])'+a+'a(?![a-z])','gi')]);
 const normalizeURL=u=>{try{const v=new URL(u);return v.hostname+v.pathname.replace(/(\.(?:png|jpe?g|webp))_\d+x\d+[^/]*$/i,'$1')+v.search}catch{return ''}};
 const pk=(l,p)=>JSON.stringify(['fields-v2',TAB,l.fp,first,l.seed,p]);
 function request(store,method,arg){return new Promise((ok,no)=>{const t=db.transaction(store,method==='put'||method==='delete'?'readwrite':'readonly');const r=t.objectStore(store)[method](arg);t.oncomplete=()=>ok(r.result);t.onabort=t.onerror=()=>no(t.error||r.error)})}
@@ -24,8 +22,9 @@ function valid(e){return epoch===e&&active&&!hold}
 function assetText(src){const a=asset.get(normalizeURL(src));return a?.bad?'本次识别失败 · '+a.bad:a?.text||''}
 function quoteHits(src,r){
  if(!r||r.bad)return [];const h=[];const lines=r.lines?.length?r.lines:r.text.split('\n').map(text=>({text}));const layout=imageLayout(lines);for(const [line,l] of lines.entries()){
- const text=l.text||'',s=norm(text);if(!s)continue;let dict=new Map;for(const v of classify(text,rules)){dict.set(v.label,{type:v.label==='赠品'?'赠品':v.label==='买一送一'?'促销':typeMap[v.category]||v.category,term:v.label,n:v.n})}
- for(const [type,term,re] of extra){if(/(?:电流|功率)标注$/.test(term)&&!(/充电器|充电线|数据线|电源|适配器/.test(live?.q||'')||/充电|快充|额定|电流|功率/.test(s)))continue;re.lastIndex=0;let n=0;for(const m of s.matchAll(re))if(!/(不支持|不可|不能|不建议|非|不具备|并不|不|没有|并非|仿|假)$/.test(s.slice(Math.max(0,m.index-8),m.index)))n++;if(n)dict.set(term,{type,term,n})}
+ if(l.omitFromRank)continue;const text=l.text||'',s=norm(text);if(!s)continue;let dict=new Map;for(const v of classify(text,rules)){dict.set(v.label,{type:v.label==='赠品'?'赠品':v.label==='买一送一'?'促销':typeMap[v.category]||v.category,term:v.label,n:v.n})}
+ for(const [type,term,re] of extra){re.lastIndex=0;let n=0;for(const m of s.matchAll(re))if(!/(不支持|不可|不能|不建议|非|不具备|并不|不|没有|并非|仿|假)$/.test(s.slice(Math.max(0,m.index-8),m.index)))n++;if(n)dict.set(term,{type,term,n})}
+ for(const spec of measuredClaims(s,live?.q||''))dict.set(spec.term,spec);
  if(!dict.size){const claim=layoutClaim(l,line,layout);if(claim)dict.set(claim.term,claim)}
  for(const v of dict.values())h.push({...v,line,src,identity:r.hash||normalizeURL(src),quote:text,box:l.box||null})}
  assignImageRoles(h,lines,layout);return h}
@@ -61,12 +60,15 @@ async function readCanvas(worker,canvas,image,mode,hash){
  return {hash,text:out.text.trim(),lines};
 }
 function needsSecondRead(url,record){
- return !record.layoutChecked && !record.bad && !quoteHits(url,record).length;
+ return record.scanVersion!==2 && !record.bad && !quoteHits(url,record).length;
 }
 function chooseSecondRead(url,first,retry){
  const hits=quoteHits(url,retry);
- const reliable=hits.length && hits.every(hit=>retry.lines[hit.line]?.confidence>=60);
- return {...(reliable ? retry : first),layoutChecked:true};
+ const reliable=hits.some(hit=>retry.lines[hit.line]?.confidence>=60);
+ if(!reliable)return {...first,layoutChecked:true};
+ // Retain the full transcript but count only well-read lines from the retry.
+ const lines=retry.lines.map(line=>line.confidence>=60 ? line : {...line,omitFromRank:true});
+ return {...retry,lines,layoutChecked:true};
 }
 async function recognize(url,prior){const res=await fetch(url,{cache:'force-cache',credentials:'omit',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(18000)});if(!res.ok)throw Error('HTTP '+res.status);const b=await res.blob();if(b.size>16e6)throw Error('图片过大');const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await b.arrayBuffer())),b=>b.toString(16).padStart(2,'0')).join('');
  const known=[...asset.values()].find(r=>r.hash===hash&&!needsSecondRead(url,r));if(known)return {...known,hash};
@@ -75,9 +77,21 @@ async function recognize(url,prior){const res=await fetch(url,{cache:'force-cach
  const first=prior?.hash===hash ? prior : await readCanvas(w,c,im,'11',hash);
  if(!needsSecondRead(url,first))return first;
  try{
-  const retry=await readCanvas(w,c,im,'6',hash);
-  // Keep a single transcript so a second reading cannot duplicate mentions.
-  return chooseSecondRead(url,first,retry);
+  let best=chooseSecondRead(url,first,await readCanvas(w,c,im,'6',hash));
+  if(!quoteHits(url,best).length){
+   const banners=await readBanners(w,c,im,hash);
+   const candidate=chooseSecondRead(url,best,banners);
+   // A crop can add evidence without losing the middle of the original transcript.
+   if(quoteHits(url,candidate).length){
+    const originalLines=best.lines?.length?best.lines:best.text.split('\n').map(text=>({text}));
+    const additions=candidate.lines.filter(line=>!line.omitFromRank);
+    // Replace overlapping readings, avoiding duplicates if rules are later edited.
+    const retained=originalLines.filter(line=>!additions.some(other=>sameOcrLine(line,other)));
+    const lines=[...retained,...additions];
+    best={...candidate,lines,text:lines.map(line=>line.text).join('\n')};
+   }
+  }
+  return {...best,scanVersion:2};
  }catch(error){console.warn('补读未完成',error);return first}
 
  }finally{im.close();c.width=c.height=1}}
